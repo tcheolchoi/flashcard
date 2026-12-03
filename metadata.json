@@ -1,0 +1,8 @@
+{
+  "name": "VocaCard AI - 영어일본어 단어장",
+  "description": "이미지를 업로드하여 AI/OCR로 단어를 추출하고 3D 플래시카드로 학습하는 모바일 스타일 웹 앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
