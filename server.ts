@@ -35,6 +35,8 @@ function cleanPos(value: any): string {
   if (!t) return "";
   if (ALLOWED_POS.includes(t)) return t;
   // "명사 ..."처럼 앞부분에 품사가 있으면 그것만 남기고, 아니면 비워 둡니다(나중에 AI 보완으로 채움).
+  const ABBR: Record<string, string> = { "n.": "명사", "v.": "동사", "adj.": "형용사", "adv.": "부사", "prep.": "전치사", "conj.": "접속사", "pron.": "대명사", "int.": "감탄사" };
+  if (ABBR[t.toLowerCase()]) return ABBR[t.toLowerCase()];
   const found = ALLOWED_POS.find((p) => t.startsWith(p));
   return found || (t.length <= 10 ? t : "");
 }
@@ -291,6 +293,8 @@ ${OUTPUT_RULES}`;
 english 필드의 일본어 단어가 한자만 있거나 "한자 (가나)" 형식인 경우, 반드시 히라가나/카타카나 표기 뒤에 괄호를 넣고 그 안에 한자 표기를 병기하는 표준 형식("가나 (한자)")으로 english 필드 값을 정리해 주세요.
 예시: "りんご (林檎)", "やくそく (約束)", "たのしい (楽しい)", "べんり (便利)"
 
+pos(품사)는 반드시 한국어로 "명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어" 중 하나만 적으세요 (n., v. 같은 약어 금지). 각 필드에는 값만 적고 설명은 넣지 마세요.
+
 입력된 단어 목록:
 ${JSON.stringify(
   words.map((w: any) => ({
@@ -308,6 +312,8 @@ ${JSON.stringify(
 다음 영단어 및 한국어 뜻 목록에 대해, 부족하거나 누락된 한국어 뜻(korean), 품사(pos), 발음기호(phonetic), 영어 예문(exampleEn), 한국어 예문(exampleKo)을 완벽하게 완성하여 전달해주세요.
 만약 한국어 뜻(korean)이 비어있거나 부족한 경우, 영단어(english)의 가장 자연스럽고 대표적인 한국어 번역 뜻을 작성해 주세요.
 만약 일부 품사나 예문이 이미 채워져 있다면 유효한 부분은 유지하고, 비어있는 항목은 자연스럽고 유용한 고품질 내용으로 작성해 주세요.
+
+pos(품사)는 반드시 한국어로 "명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어" 중 하나만 적으세요 (n., v. 같은 약어 금지). 각 필드에는 값만 적고 설명은 넣지 마세요.
 
 입력된 단어 목록:
 ${JSON.stringify(
