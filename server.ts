@@ -6,6 +6,66 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
+// 기본 모델 하나(안정 버전)를 쓰고, 일시 장애(503 등)일 때만 가벼운 모델로 한 번 더 시도합니다.
+const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
+const MODEL_TIMEOUT_MS = 45000;
+
+// 단어 추출은 깊은 추론이 필요 없으므로 생각(thinking)을 최소화해
+// 응답 속도를 높이고, 추론 문장이 JSON 필드에 섞여 들어오는 것을 막습니다.
+const FAST_THINKING = { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
+
+const OUTPUT_RULES = `
+[출력 형식 규칙 - 반드시 지킬 것]
+- 이미지에 보이는 학습 대상 단어는 빠짐없이 모두 추출하세요 (최대 30개).
+- 각 필드에는 값만 적으세요. 설명, 메모, 판단 과정, 지시문을 필드에 절대 쓰지 마세요.
+- pos는 "명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어" 중 하나만 적으세요.
+- 같은 단어를 중복해서 넣지 마세요.
+`;
+
+const ALLOWED_POS = ["명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어", "조동사", "관사", "조사"];
+
+function cleanText(value: any, maxLen: number): string {
+  if (typeof value !== "string") return "";
+  const t = value.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > maxLen ? "" : t;
+}
+
+function cleanPos(value: any): string {
+  const t = cleanText(value, 200);
+  if (!t) return "";
+  if (ALLOWED_POS.includes(t)) return t;
+  // "명사 ..."처럼 앞부분에 품사가 있으면 그것만 남기고, 아니면 비워 둡니다(나중에 AI 보완으로 채움).
+  const found = ALLOWED_POS.find((p) => t.startsWith(p));
+  return found || (t.length <= 10 ? t : "");
+}
+
+// AI 응답을 정리: 이상한 값 제거, 길이 제한, 중복 제거
+function sanitizeWords(raw: any, keepId = false): any[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const w of raw) {
+    if (!w || typeof w !== "object") continue;
+    const english = cleanText(w.english, 80);
+    const korean = cleanText(w.korean, 80);
+    if (!english || !korean) continue;
+    const key = english.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const item: any = {
+      english,
+      korean,
+      pos: cleanPos(w.pos),
+      phonetic: cleanText(w.phonetic, 60),
+      exampleEn: cleanText(w.exampleEn, 300),
+      exampleKo: cleanText(w.exampleKo, 300),
+    };
+    if (keepId && w.id) item.id = String(w.id);
+    out.push(item);
+  }
+  return out;
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
@@ -55,11 +115,7 @@ async function startServer() {
       }
 
       // Candidate models in order of priority to guard against 503 high demand spikes
-      const CANDIDATE_MODELS = [
-        "gemini-3.6-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-      ];
+      const CANDIDATE_MODELS = GEMINI_MODELS;
 
       const promptText = isJapanese
         ? `
@@ -82,7 +138,7 @@ async function startServer() {
 4. phonetic: 로마지 발음 표기 (예: [yakusoku], [tanoshii])
 5. exampleEn: 해당 단어가 사용된 자연스러운 일본어 예문
 6. exampleKo: 일본어 예문의 한국어 번역
-`
+${OUTPUT_RULES}`
         : `
 당신은 최고의 영어-한국어 단어장 추출 전문가입니다. 제공된 이미지를 면밀히 분석하여 플래시카드로 학습할 수 있는 영어 단어와 한국어 뜻 목록을 추출하세요.
 
@@ -100,7 +156,7 @@ async function startServer() {
 4. phonetic: 발음 기호 (예: /əˈpruːv/, /rɪˈzɪl.jənt/)
 5. exampleEn: 해당 영단어가 사용된 자연스러운 영어 예문
 6. exampleKo: 영어 예문의 한국어 번역
-`;
+${OUTPUT_RULES}`;
 
       let responseText = "";
       let lastError: any = null;
@@ -108,7 +164,7 @@ async function startServer() {
       for (const modelName of CANDIDATE_MODELS) {
         try {
           const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("TIMEOUT")), 35000)
+            setTimeout(() => reject(new Error("TIMEOUT")), MODEL_TIMEOUT_MS)
           );
 
           const geminiCall = genAIClient.models.generateContent({
@@ -127,6 +183,7 @@ async function startServer() {
               ],
             },
             config: {
+              ...FAST_THINKING,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.ARRAY,
@@ -186,7 +243,7 @@ async function startServer() {
 
       return res.json({
         success: true,
-        words: Array.isArray(wordsData) ? wordsData : [],
+        words: sanitizeWords(wordsData),
       });
     } catch (err: any) {
       console.warn("Gemini Image Analysis General Error:", err?.message || err);
@@ -266,11 +323,7 @@ ${JSON.stringify(
 )}
 `;
 
-      const CANDIDATE_MODELS = [
-        "gemini-3.6-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-      ];
+      const CANDIDATE_MODELS = GEMINI_MODELS;
 
       let responseText = "";
       let lastEnrichError: any = null;
@@ -278,13 +331,14 @@ ${JSON.stringify(
       for (const modelName of CANDIDATE_MODELS) {
         try {
           const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("TIMEOUT")), 30000)
+            setTimeout(() => reject(new Error("TIMEOUT")), MODEL_TIMEOUT_MS)
           );
 
           const geminiCall = genAIClient.models.generateContent({
             model: modelName,
             contents: promptText,
             config: {
+              ...FAST_THINKING,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.ARRAY,
@@ -326,7 +380,7 @@ ${JSON.stringify(
 
       return res.json({
         success: true,
-        words: enrichedWords,
+        words: sanitizeWords(enrichedWords, true),
       });
     } catch (err: any) {
       console.error("Gemini Word Enrichment Error:", err);
