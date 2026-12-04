@@ -110,10 +110,11 @@ export default function App() {
     setCurrentStep('upload');
   };
 
-  const handleImageProcessed = (extractedWords: WordItem[], imageSrc: string | null) => {
+  const handleImageProcessed = (extractedWords: WordItem[], imageSrc: string | null, notice?: string) => {
     setWords(extractedWords);
     setSelectedImage(imageSrc);
     setCurrentStep('review');
+    if (notice) showToast(notice);
   };
 
   const handleUpdateWords = (updated: WordItem[]) => {

@@ -1,14 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Upload, Image as ImageIcon, Sparkles, CheckCircle2, ArrowRight, Zap, FileText, Plus, Edit3, Trash2, BookOpen, Dices, AlertCircle, X, FolderOpen, Save, Bookmark } from 'lucide-react';
+import { Upload, ClipboardPaste, Image as ImageIcon, Sparkles, CheckCircle2, ArrowRight, Zap, FileText, Plus, Edit3, Trash2, BookOpen, Dices, AlertCircle, X, FolderOpen, Save, Bookmark } from 'lucide-react';
 import { PRESET_SAMPLES, INITIAL_SAMPLE_WORDS, getRandomWords } from '../data/mockData';
 import { WordItem, LanguageMode } from '../types';
 import { ConfirmModal } from './ConfirmModal';
-import { optimizeImageForOcr } from '../utils/imageOptimizer';
+import {
+  analyzeImageFiles,
+  describeBatch,
+  getImagesFromPasteEvent,
+  pickImageFiles,
+  readImagesFromClipboard,
+  MAX_IMAGES_PER_BATCH,
+} from '../utils/ocrClient';
 
 interface ImageUploadStepProps {
   languageMode: LanguageMode;
   onLanguageChange: (mode: LanguageMode) => void;
-  onImageProcessed: (words: WordItem[], imageSrc: string | null) => void;
+  onImageProcessed: (words: WordItem[], imageSrc: string | null, notice?: string) => void;
   selectedImage: string | null;
   existingWords?: WordItem[];
   onUpdateWords?: (words: WordItem[]) => void;
@@ -141,149 +148,62 @@ export const ImageUploadStep: React.FC<ImageUploadStepProps> = ({
     }
   };
 
-  const processImageWithGemini = async (imageSrc: string, fileType?: string) => {
-    setPreviewUrl(imageSrc);
+  // 여러 장의 사진(파일 선택·드래그·붙여넣기)을 차례로 분석합니다.
+  const processImageFiles = async (incoming: File[]) => {
+    const files = pickImageFiles(incoming);
+    if (files.length === 0) {
+      setErrorMessage('이미지 파일만 올릴 수 있습니다.');
+      return;
+    }
+    if (isAnalyzing) return;
+
     setIsAnalyzing(true);
     setErrorMessage(null);
     setAnalysisStatus('이미지 용량 최적화 및 OCR 분석 준비 중...');
 
-    const noWordsFoundMsg =
-      languageMode === 'ja'
-        ? '발견된 일본어 단어가 없습니다.'
-        : '발견된 영어 단어가 없습니다.';
-
-    // Compress & downscale large photos on canvas to avoid timeouts
-    const { compressedBase64, mimeType: optMime } = await optimizeImageForOcr(imageSrc, 1200);
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, 45000); // 45 seconds timeout for scanning
-
-    try {
-      setAnalysisStatus(
-        languageMode === 'ja'
-          ? 'Gemini AI로 일본어 단어 및 한국어 뜻 추출 중...'
-          : 'Gemini AI로 영단어 및 한국어 뜻 추출 중...'
-      );
-
-      const res = await fetch('/api/analyze-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          imageBase64: compressedBase64,
-          mimeType: optMime || fileType || 'image/jpeg',
-          languageMode: languageMode,
-        }),
-      });
-
-      clearTimeout(timeoutId);
-
-      const data = await res.json();
-
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || noWordsFoundMsg);
+    const total = Math.min(files.length, MAX_IMAGES_PER_BATCH);
+    const result = await analyzeImageFiles(
+      files,
+      languageMode,
+      [...(existingWords || []), ...manualWords],
+      (current, totalCount, preview) => {
+        setPreviewUrl(preview);
+        const label = languageMode === 'ja' ? '일본어 단어' : '영단어';
+        setAnalysisStatus(
+          totalCount > 1
+            ? `사진 ${current}/${totalCount}장째 ${label} 추출 중...`
+            : `Gemini AI로 ${label} 및 한국어 뜻 추출 중...`
+        );
       }
+    );
 
-      const rawWords = Array.isArray(data.words) ? data.words : [];
+    setIsAnalyzing(false);
+    if (result.firstPreview) setPreviewUrl(result.firstPreview);
 
-      // Sanitize extracted words and filter according to language mode
-      const rawWordsList = rawWords.filter((w: any) => w && w.english);
-      const sanitizedWords = rawWordsList
-        .map((w: any) => {
-          let cleanEnglish = String(w.english || '').trim();
-          // Remove numbering or bullets e.g. "1. ", "2) ", "- "
-          cleanEnglish = cleanEnglish.replace(/^[\d]+[\.\)\-\s]+/, '').trim();
-          // If English mode, remove accidentally appended parenthesized Korean translations
-          if (languageMode === 'en') {
-            cleanEnglish = cleanEnglish.replace(/\s*\([가-힣\s]+\)/g, '').trim();
-          }
-          return {
-            ...w,
-            english: cleanEnglish,
-            korean: w.korean ? String(w.korean).trim() : '뜻',
-          };
-        })
-        .filter((w: any) => {
-          if (!w.english) return false;
-          if (languageMode === 'ja') {
-            // Must contain Japanese characters (Kana or Kanji)
-            return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(w.english);
-          } else {
-            // English mode: Must contain Latin letters
-            return /[a-zA-Z]/.test(w.english);
-          }
-        });
-
-      if (sanitizedWords.length === 0) {
-        setErrorMessage(noWordsFoundMsg);
-        setIsAnalyzing(false);
-        return;
-      }
-
-      const parsedWords: WordItem[] = sanitizedWords.map((w: any, index: number) => ({
-        id: `gemini-${Date.now()}-${index}`,
-        english: w.english.trim(),
-        korean: w.korean ? w.korean.trim() : '뜻',
-        pos: w.pos || '명사',
-        phonetic: w.phonetic || '',
-        exampleEn: w.exampleEn || '',
-        exampleKo: w.exampleKo || '',
-        selected: true,
-        status: 'unlearned',
-      }));
-
-      setIsAnalyzing(false);
-      const existingWordSet = new Set(
-        [...(existingWords || []), ...manualWords].map((w) => normalizeWordText(w.english))
-      );
-
-      const newItems: WordItem[] = [];
-      for (const w of parsedWords) {
-        const norm = normalizeWordText(w.english);
-        if (norm && !existingWordSet.has(norm)) {
-          existingWordSet.add(norm);
-          newItems.push(w);
-        }
-      }
-
-      if (newItems.length === 0 && parsedWords.length > 0) {
+    if (result.newWords.length === 0) {
+      if (result.successCount > 0 && result.duplicateCount > 0) {
         setErrorMessage('이미 단어장에 존재하는 단어들이므로 추가할 새 단어가 없습니다.');
-        return;
-      }
-
-      onImageProcessed([...manualWords, ...newItems], imageSrc);
-    } catch (err: any) {
-      clearTimeout(timeoutId);
-      console.warn('Gemini OCR API Error:', err);
-      setIsAnalyzing(false);
-
-      if (err?.name === 'AbortError') {
-        setErrorMessage('스캔 시간이 초과되었습니다. 다시 시도해 주세요.');
-        return;
-      }
-
-      const rawMsg = err?.message || '';
-      if (!rawMsg || rawMsg === 'Failed to fetch') {
-        setErrorMessage('네트워크 연결이 불안정하거나 서버 응답이 없습니다. 잠시 후 다시 시도해 주세요.');
       } else {
-        setErrorMessage(rawMsg);
+        setErrorMessage(
+          result.failures.length > 0
+            ? result.failures.map((f) => (total > 1 ? `${f.index}번째 사진: ${f.message}` : f.message)).join(' / ')
+            : '추출된 단어가 없습니다.'
+        );
       }
+      return;
     }
+
+    const notice =
+      total > 1 || result.failures.length > 0 || result.skippedCount > 0
+        ? describeBatch(result, files.length)
+        : undefined;
+    onImageProcessed([...manualWords, ...result.newWords], result.firstPreview, notice);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          processImageWithGemini(event.target.result as string, file.type);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    const files = Array.from(e.target.files || []) as File[];
+    e.target.value = ''; // 같은 사진을 다시 골라도 동작하도록 초기화
+    if (files.length > 0) processImageFiles(files);
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -300,15 +220,34 @@ export const ImageUploadStep: React.FC<ImageUploadStepProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          processImageWithGemini(event.target.result as string, file.type);
-        }
-      };
-      reader.readAsDataURL(file);
+    const files = Array.from(e.dataTransfer.files || []) as File[];
+    if (files.length > 0) processImageFiles(files);
+  };
+
+  // Ctrl+V(⌘+V)로 클립보드 이미지 붙여넣기
+  useEffect(() => {
+    if (addMode !== 'image') return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      const files = getImagesFromPasteEvent(e);
+      if (files.length > 0) {
+        e.preventDefault();
+        processImageFiles(files);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
+  // "클립보드에서 붙여넣기" 버튼
+  const handlePasteButton = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const files = await readImagesFromClipboard();
+      processImageFiles(files);
+    } catch (err: any) {
+      setErrorMessage(err?.message || '클립보드를 읽을 수 없습니다.');
     }
   };
 
@@ -671,6 +610,7 @@ export const ImageUploadStep: React.FC<ImageUploadStepProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/*"
+              multiple
               onChange={handleFileChange}
               className="hidden"
             />
@@ -702,7 +642,7 @@ export const ImageUploadStep: React.FC<ImageUploadStepProps> = ({
                       OCR 분석 완료
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-xs text-slate-200 font-medium">클릭하여 다른 이미지로 변경</span>
+                      <span className="text-xs text-slate-200 font-medium">클릭하여 다른 이미지로 변경 · Ctrl+V로 붙여넣기</span>
                       <span className="text-xs bg-white/20 hover:bg-white/30 px-3 py-1 rounded-lg backdrop-blur-md">
                         재업로드
                       </span>
@@ -720,16 +660,26 @@ export const ImageUploadStep: React.FC<ImageUploadStepProps> = ({
                     {isJa ? '일본어' : '영어'} 교재/노트 사진 업로드 (클릭 또는 드래그앤드롭)
                   </p>
                   <p className="text-xs text-slate-400">
-                    JPG, PNG, WEBP 지원 ({isJa ? '일본어 단어장, 교재, 필기 노트 등' : '영단어 교재, 필기 노트 등'})
+                    JPG, PNG, WEBP 지원 · 한 번에 최대 {MAX_IMAGES_PER_BATCH}장 · Ctrl+V(⌘+V)로 붙여넣기 가능
                   </p>
                 </div>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-sm transition-all"
-                >
-                  <ImageIcon className="w-4 h-4" />
-                  내 기기에서 사진 선택
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-sm transition-all"
+                  >
+                    <ImageIcon className="w-4 h-4" />
+                    내 기기에서 사진 선택 (여러 장 가능)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePasteButton}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-indigo-200 text-indigo-700 text-xs font-semibold hover:bg-indigo-50 shadow-sm transition-all"
+                  >
+                    <ClipboardPaste className="w-4 h-4" />
+                    클립보드에서 붙여넣기
+                  </button>
+                </div>
               </div>
             )}
           </div>

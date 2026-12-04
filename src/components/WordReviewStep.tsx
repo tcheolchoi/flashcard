@@ -1,6 +1,14 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { WordItem, LanguageMode } from '../types';
 import { getCleanTTSText, formatJapanesePhonetic } from '../utils/languageUtils';
+import {
+  analyzeImageFiles,
+  describeBatch,
+  getImagesFromPasteEvent,
+  pickImageFiles,
+  readImagesFromClipboard,
+  MAX_IMAGES_PER_BATCH,
+} from '../utils/ocrClient';
 import {
   Volume2,
   Plus,
@@ -19,9 +27,9 @@ import {
   Bookmark,
   Save,
   FolderOpen,
+  ClipboardPaste,
 } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
-import { optimizeImageForOcr } from '../utils/imageOptimizer';
 
 interface WordReviewStepProps {
   languageMode?: LanguageMode;
@@ -260,133 +268,74 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
     handleStartEdit(newWord);
   };
 
-  // Process image for adding words
-  const processImageForAdd = async (file: File) => {
+  // 새 사진(여러 장 가능)에서 단어를 추출해 기존 목록에 추가합니다.
+  const processFilesForAdd = async (incoming: File[]) => {
+    const files = pickImageFiles(incoming);
+    if (files.length === 0) {
+      setModalError('이미지 파일만 올릴 수 있습니다.');
+      return;
+    }
+    if (isAnalyzingNewImage) return;
+
     setIsAnalyzingNewImage(true);
     setModalError(null);
     setAnalysisStatus('이미지 압축 및 OCR 영역 감지 중...');
 
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const rawBase64 = event.target?.result as string;
-      if (!rawBase64) {
-        setModalError('이미지 데이터를 읽을 수 없습니다.');
-        setIsAnalyzingNewImage(false);
-        return;
-      }
+    const total = Math.min(files.length, MAX_IMAGES_PER_BATCH);
+    const result = await analyzeImageFiles(files, languageMode as LanguageMode, words, (current, totalCount) => {
+      const label = languageMode === 'ja' ? '일본어 단어' : '영단어';
+      setAnalysisStatus(
+        totalCount > 1 ? `사진 ${current}/${totalCount}장째 ${label} 추출 중...` : `Gemini AI로 ${label} 추가 추출 중...`
+      );
+    });
 
-      try {
-        // Compress large camera photos to avoid timeouts and payload limits
-        const { compressedBase64, mimeType: optMime } = await optimizeImageForOcr(rawBase64, 1200);
+    setIsAnalyzingNewImage(false);
 
-        setAnalysisStatus(
-          languageMode === 'ja'
-            ? 'Gemini AI로 일본어 단어 추가 추출 중...'
-            : 'Gemini AI로 영단어 추가 추출 중...'
+    if (result.newWords.length === 0) {
+      if (result.successCount > 0 && result.duplicateCount > 0) {
+        setModalError('스캔된 모든 단어가 이미 목록에 존재하는 단어입니다.');
+      } else {
+        setModalError(
+          result.failures.length > 0
+            ? result.failures.map((f) => (total > 1 ? `${f.index}번째 사진: ${f.message}` : f.message)).join(' / ')
+            : '단어 추출 실패. 다시 시도해 주세요.'
         );
-
-        const res = await fetch('/api/analyze-image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: compressedBase64,
-            mimeType: optMime || file.type || 'image/jpeg',
-            languageMode,
-          }),
-        });
-
-        const data = await res.json();
-
-        if (data.success && Array.isArray(data.words) && data.words.length > 0) {
-          // Sanitize words
-          const rawWords = data.words.filter((w: any) => w && w.english);
-          const sanitizedWords = rawWords.map((w: any) => {
-            let cleanEnglish = String(w.english).trim();
-            // Remove leading numbering like "1. ", "2) ", etc.
-            cleanEnglish = cleanEnglish.replace(/^[\d]+[\.\)\-\s]+/, '').trim();
-            return {
-              ...w,
-              english: cleanEnglish,
-            };
-          }).filter((w: any) => {
-            if (!w.english) return false;
-            if (languageMode === 'ja') {
-              return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(w.english);
-            } else {
-              return /[a-zA-Z]/.test(w.english);
-            }
-          });
-
-          if (sanitizedWords.length === 0) {
-            setModalError(
-              languageMode === 'ja'
-                ? '이미지에서 추가할 일본어 단어를 찾을 수 없습니다.'
-                : '이미지에서 추가할 영단어를 찾을 수 없습니다.'
-            );
-            setIsAnalyzingNewImage(false);
-            return;
-          }
-
-          const newWords: WordItem[] = sanitizedWords.map((w: any, index: number) => ({
-            id: `gemini-add-${Date.now()}-${index}`,
-            english: (w.english || 'Vocabulary').trim(),
-            korean: (w.korean || '뜻').trim(),
-            pos: w.pos || '명사',
-            phonetic: w.phonetic || '',
-            exampleEn: w.exampleEn || '',
-            exampleKo: w.exampleKo || '',
-            selected: true,
-            status: 'unlearned',
-          }));
-
-          const normalizeWordText = (str: string) => str.trim().toLowerCase().replace(/\s+/g, ' ');
-          const existingWordSet = new Set(words.map((w) => normalizeWordText(w.english)));
-
-          const uniqueNewWords: WordItem[] = [];
-          for (const w of newWords) {
-            const norm = normalizeWordText(w.english);
-            if (norm && !existingWordSet.has(norm)) {
-              existingWordSet.add(norm);
-              uniqueNewWords.push(w);
-            }
-          }
-
-          if (uniqueNewWords.length === 0) {
-            setModalError('스캔된 모든 단어가 이미 목록에 존재하는 단어입니다.');
-            setIsAnalyzingNewImage(false);
-            return;
-          }
-
-          onUpdateWords([...words, ...uniqueNewWords]);
-          setIsAnalyzingNewImage(false);
-          setIsModalOpen(false);
-
-          const skippedCount = newWords.length - uniqueNewWords.length;
-          setAddedNotice(
-            skippedCount > 0
-              ? `새 이미지에서 ${uniqueNewWords.length}개의 단어가 추가되었습니다. (${skippedCount}개 중복 단어 제외)`
-              : `새 이미지에서 ${uniqueNewWords.length}개의 단어가 추가되었습니다!`
-          );
-
-          setTimeout(() => {
-            setAddedNotice(null);
-          }, 4000);
-        } else {
-          throw new Error(data.error || '단어를 추출할 수 없습니다.');
-        }
-      } catch (err: any) {
-        console.error('OCR error:', err);
-        setModalError(err?.message || '단어 추출 실패. 다시 시도해 주세요.');
-        setIsAnalyzingNewImage(false);
       }
-    };
+      return;
+    }
 
-    reader.readAsDataURL(file);
+    onUpdateWords([...words, ...result.newWords]);
+    setIsModalOpen(false);
+    setAddedNotice(describeBatch(result, files.length));
+    setTimeout(() => setAddedNotice(null), 5000);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      processImageForAdd(e.target.files[0]);
+    const files = Array.from(e.target.files || []) as File[];
+    e.target.value = '';
+    if (files.length > 0) processFilesForAdd(files);
+  };
+
+  // 팝업이 열려 있을 때 Ctrl+V(⌘+V)로 이미지 붙여넣기
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const files = getImagesFromPasteEvent(e);
+      if (files.length > 0) {
+        e.preventDefault();
+        processFilesForAdd(files);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
+  const handlePasteButton = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      processFilesForAdd(await readImagesFromClipboard());
+    } catch (err: any) {
+      setModalError(err?.message || '클립보드를 읽을 수 없습니다.');
     }
   };
 
@@ -406,9 +355,8 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      processImageForAdd(e.dataTransfer.files[0]);
-    }
+    const files = Array.from(e.dataTransfer.files || []) as File[];
+    if (files.length > 0) processFilesForAdd(files);
   };
 
   const selectedCount = words.filter((w) => w.selected).length;
@@ -738,6 +686,7 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
               ref={addImageInputRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={handleFileChange}
             />
@@ -768,9 +717,17 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
                     이미지를 여기로 드래그하거나 클릭하여 선택
                   </p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    JPG, PNG, WEBP 지원 (최대 30개 단어 추가 추출)
+                    여러 장 선택 가능 (한 번에 최대 {MAX_IMAGES_PER_BATCH}장) · Ctrl+V(⌘+V)로 붙여넣기 가능
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={handlePasteButton}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-purple-200 text-purple-700 text-[11px] font-semibold hover:bg-purple-50"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  클립보드에서 붙여넣기
+                </button>
               </div>
             )}
 
