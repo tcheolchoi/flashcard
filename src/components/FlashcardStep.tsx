@@ -155,7 +155,12 @@ export const FlashcardStep: React.FC<FlashcardStepProps> = ({
   };
 
   const handleShuffle = () => {
-    const shuffled = [...deck].sort(() => Math.random() - 0.5);
+    // Fisher–Yates 방식으로 고르게 섞기
+    const shuffled = [...deck];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
     setDeck(shuffled);
     setCurrentIndex(0);
     setIsFlipped(false);

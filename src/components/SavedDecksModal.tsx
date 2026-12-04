@@ -146,14 +146,19 @@ export const SavedDecksModal: React.FC<SavedDecksModalProps> = ({
     const titleToUse = saveTitle.trim() || `단어장 ${new Date().toLocaleDateString()}`;
     const targetId = asNew ? undefined : activeDeckId || undefined;
 
-    const saved = saveDeck({
-      id: targetId,
-      title: titleToUse,
-      description: saveDesc.trim(),
-      languageMode,
-      words: currentWords,
-      imageSrc: currentImageSrc,
-    });
+    let saved: SavedDeck;
+    try {
+      saved = saveDeck({
+        id: targetId,
+        title: titleToUse,
+        description: saveDesc.trim(),
+        languageMode,
+        words: currentWords,
+      });
+    } catch (err: any) {
+      setSaveNotice(err?.message || '단어장을 저장하지 못했습니다.');
+      return;
+    }
 
     refreshDecks();
     onDeckSaved?.(saved);
@@ -195,7 +200,6 @@ export const SavedDecksModal: React.FC<SavedDecksModalProps> = ({
         languageMode: deck.languageMode,
         deckId: deck.id,
         deckTitle: deck.title,
-        imageSrc: deck.imageSrc,
         isAppend,
       });
       onClose();

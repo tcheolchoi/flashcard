@@ -6,7 +6,7 @@ import { WordReviewStep } from './components/WordReviewStep';
 import { FlashcardStep } from './components/FlashcardStep';
 import { SummaryStep } from './components/SummaryStep';
 import { SavedDecksModal } from './components/SavedDecksModal';
-import { getSavedDecks, mergeWordsWithDeduplication } from './utils/deckStorage';
+import { getSavedDecks, mergeWordsWithDeduplication, safeSetItem, safeRemove } from './utils/deckStorage';
 import { CheckCircle2 } from 'lucide-react';
 import { ConfirmModal } from './components/ConfirmModal';
 
@@ -39,9 +39,8 @@ export default function App() {
     return [];
   });
 
-  const [selectedImage, setSelectedImage] = useState<string | null>(() => {
-    return localStorage.getItem('vocacard_image') || null;
-  });
+  // 사진은 저장하지 않고 현재 화면에서만 미리보기로 사용합니다 (단어 텍스트만 저장).
+  const [selectedImage, setSelectedImage] = useState<string | null>(null);
 
   // Active saved deck tracking
   const [activeDeckId, setActiveDeckId] = useState<string | null>(() => {
@@ -69,24 +68,21 @@ export default function App() {
   };
 
   useEffect(() => {
-    localStorage.setItem('vocacard_lang', languageMode);
+    safeSetItem('vocacard_lang', languageMode);
   }, [languageMode]);
 
   useEffect(() => {
-    localStorage.setItem('vocacard_words', JSON.stringify(words));
+    safeSetItem('vocacard_words', JSON.stringify(words));
   }, [words]);
 
+  // 예전 버전에서 저장해 둔 사진 데이터가 있으면 정리해 저장 공간을 확보합니다.
   useEffect(() => {
-    if (selectedImage) {
-      localStorage.setItem('vocacard_image', selectedImage);
-    } else {
-      localStorage.removeItem('vocacard_image');
-    }
-  }, [selectedImage]);
+    safeRemove('vocacard_image');
+  }, []);
 
   useEffect(() => {
     if (activeDeckId) {
-      localStorage.setItem('vocacard_active_deck_id', activeDeckId);
+      safeSetItem('vocacard_active_deck_id', activeDeckId);
     } else {
       localStorage.removeItem('vocacard_active_deck_id');
     }
@@ -94,7 +90,7 @@ export default function App() {
 
   useEffect(() => {
     if (activeDeckTitle) {
-      localStorage.setItem('vocacard_active_deck_title', activeDeckTitle);
+      safeSetItem('vocacard_active_deck_title', activeDeckTitle);
     } else {
       localStorage.removeItem('vocacard_active_deck_title');
     }
@@ -188,7 +184,7 @@ export default function App() {
     } else {
       setWords(loaded.words);
       setLanguageMode(loaded.languageMode);
-      setSelectedImage(loaded.imageSrc || null);
+      setSelectedImage(null);
       setActiveDeckId(loaded.deckId || null);
       setActiveDeckTitle(loaded.deckTitle);
       setCurrentStep('review');

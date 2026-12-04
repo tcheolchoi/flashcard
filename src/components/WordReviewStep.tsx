@@ -115,6 +115,7 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
               return {
                 ...w,
                 english: ew.english || w.english,
+                korean: w.korean || ew.korean || '',
                 pos: ew.pos || w.pos || '명사',
                 phonetic: ew.phonetic || w.phonetic || (languageMode === 'ja' ? formatJapanesePhonetic(w.phonetic, w.english) : `/${w.english.toLowerCase()}/`),
                 exampleEn: ew.exampleEn || w.exampleEn || `Learning "${w.english}" is very useful.`,

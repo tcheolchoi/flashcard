@@ -75,8 +75,55 @@ async function startServer() {
   // Body parser with larger payload limit for base64 images
   app.use(express.json({ limit: "15mb" }));
 
+  // Render는 프록시 뒤에서 동작하므로 실제 접속자 IP를 읽도록 설정
+  app.set("trust proxy", 1);
+
+  // ===== AI 호출 제한 (비용 보호) =====
+  // DAILY_API_LIMIT: 앱 전체 하루 최대 AI 호출 수 (한국 시간 자정에 초기화)
+  // PER_USER_DAILY_LIMIT: 접속자(IP) 1명당 하루 최대 AI 호출 수
+  // Render 환경변수로 숫자를 바꿀 수 있습니다.
+  const DAILY_API_LIMIT = Number(process.env.DAILY_API_LIMIT) || 200;
+  const PER_USER_DAILY_LIMIT = Number(process.env.PER_USER_DAILY_LIMIT) || 40;
+  const usage = { day: "", total: 0, perUser: new Map<string, number>() };
+
+  const todayKST = () =>
+    new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const aiLimiter = (req: any, res: any, next: any) => {
+    const today = todayKST();
+    if (usage.day !== today) {
+      usage.day = today;
+      usage.total = 0;
+      usage.perUser.clear();
+    }
+    const ip = String(req.ip || "unknown");
+    const userCount = usage.perUser.get(ip) || 0;
+
+    if (usage.total >= DAILY_API_LIMIT) {
+      return res.status(429).json({
+        success: false,
+        error: "오늘 사용할 수 있는 AI 분석 횟수가 모두 소진되었습니다. 내일 다시 이용해 주세요.",
+      });
+    }
+    if (userCount >= PER_USER_DAILY_LIMIT) {
+      return res.status(429).json({
+        success: false,
+        error: `오늘 AI 분석은 1인당 ${PER_USER_DAILY_LIMIT}회까지 가능합니다. 내일 다시 이용해 주세요.`,
+      });
+    }
+    usage.total += 1;
+    usage.perUser.set(ip, userCount + 1);
+    next();
+  };
+
+  // 현재 사용량 확인용 (관리용)
+  app.get("/api/usage", (_req: any, res: any) => {
+    if (usage.day !== todayKST()) return res.json({ day: todayKST(), total: 0, limit: DAILY_API_LIMIT });
+    res.json({ day: usage.day, total: usage.total, limit: DAILY_API_LIMIT, perUserLimit: PER_USER_DAILY_LIMIT });
+  });
+
   // API Endpoint: Analyze Image with Gemini AI OCR
-  app.post("/api/analyze-image", async (req, res) => {
+  app.post("/api/analyze-image", aiLimiter, async (req, res) => {
     try {
       const { imageBase64, mimeType, languageMode } = req.body;
       const isJapanese = languageMode === "ja";
@@ -257,7 +304,7 @@ ${OUTPUT_RULES}`;
   });
 
   // API Endpoint: AI Auto-Enrich Word Details (POS, Phonetic, Examples)
-  app.post("/api/enrich-words", async (req, res) => {
+  app.post("/api/enrich-words", aiLimiter, async (req, res) => {
     try {
       const { words, languageMode } = req.body;
       const isJapanese = languageMode === "ja";

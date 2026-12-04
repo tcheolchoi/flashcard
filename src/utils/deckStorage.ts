@@ -2,12 +2,37 @@ import { WordItem, LanguageMode, SavedDeck } from '../types';
 
 const STORAGE_KEY = 'vocacard_saved_decks';
 
+/** 저장 공간이 부족해도 앱이 멈추지 않도록 감싼 저장 함수 */
+export function safeSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`localStorage 저장 실패 (${key}):`, err);
+    return false;
+  }
+}
+
+export function safeRemove(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function getSavedDecks(): SavedDeck[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
+      // 예전 버전에서 단어장에 함께 저장된 사진은 지워서 저장 공간을 확보합니다.
+      if (parsed.some((d: any) => d && d.imageSrc)) {
+        const cleaned = parsed.map((d: any) => ({ ...d, imageSrc: null }));
+        safeSetItem(STORAGE_KEY, JSON.stringify(cleaned));
+        return cleaned;
+      }
       return parsed;
     }
   } catch (err) {
@@ -37,10 +62,10 @@ export function saveDeck(params: {
         languageMode: params.languageMode,
         updatedAt: now,
         words: params.words,
-        imageSrc: params.imageSrc ?? currentDecks[existingIndex].imageSrc,
+        imageSrc: null,
       };
       currentDecks[existingIndex] = updatedDeck;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(currentDecks));
+      persist(JSON.stringify(currentDecks));
       return updatedDeck;
     }
   }
@@ -53,18 +78,24 @@ export function saveDeck(params: {
     createdAt: now,
     updatedAt: now,
     words: params.words,
-    imageSrc: params.imageSrc || null,
+    imageSrc: null,
   };
 
   const newDecks = [newDeck, ...currentDecks];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(newDecks));
+  persist(JSON.stringify(newDecks));
   return newDeck;
+}
+
+function persist(value: string) {
+  if (!safeSetItem(STORAGE_KEY, value)) {
+    throw new Error('기기의 저장 공간이 부족하여 단어장을 저장하지 못했습니다. 사용하지 않는 단어장을 삭제한 뒤 다시 시도해 주세요.');
+  }
 }
 
 export function deleteDeck(id: string): SavedDeck[] {
   const currentDecks = getSavedDecks();
   const filtered = currentDecks.filter((d) => d.id !== id);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+  safeSetItem(STORAGE_KEY, JSON.stringify(filtered));
   return filtered;
 }
 
@@ -73,7 +104,7 @@ export function updateDeckTitle(id: string, newTitle: string): SavedDeck[] {
   const updated = currentDecks.map((d) =>
     d.id === id ? { ...d, title: newTitle.trim() || d.title, updatedAt: Date.now() } : d
   );
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  safeSetItem(STORAGE_KEY, JSON.stringify(updated));
   return updated;
 }
 
