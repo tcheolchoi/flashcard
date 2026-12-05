@@ -22,6 +22,12 @@ const OUTPUT_RULES = `
 - 같은 단어를 중복해서 넣지 마세요.
 `;
 
+// 단어 목록에서 빼는 관사(영어)와 조사·어미(일본어)
+const EXCLUDED_WORDS = new Set([
+  "the", "a", "an",
+  "は", "が", "を", "に", "で", "と", "へ", "も", "の", "から", "まで", "よ", "ね", "です", "ます",
+]);
+
 const ALLOWED_POS = ["명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어", "조동사", "관사", "조사"];
 
 function cleanText(value: any, maxLen: number): string {
@@ -51,6 +57,7 @@ function sanitizeWords(raw: any, keepId = false): any[] {
     const english = cleanText(w.english, 80);
     const korean = cleanText(w.korean, 80);
     if (!english) continue; // 뜻이 비어 있어도 버리지 않고 나중에 AI 보완으로 채웁니다.
+    if (EXCLUDED_WORDS.has(english.toLowerCase())) continue; // 관사·조사 제외
     const key = english.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -183,6 +190,10 @@ async function startServer() {
 4. 한국어 뜻 자동 생성:
    - 이미지에 일본어만 있고 한국어 뜻이 없어도 korean 필드를 절대 비우지 말고, 가장 자연스럽고 대표적인 한국어 뜻을 직접 작성하세요.
    - 한국어 뜻은 기본형 기준으로 작성하세요 (예: 食べる → "먹다").
+5. 빠짐없이 추출 (단, 조사·어미 제외):
+   - 문장 속 단어는 쉬운 기본 단어도 학습 대상이므로 빠짐없이 모두 추출하세요.
+   - 단, 조사(は, が, を, に, で, と, へ, も, の, から, まで, よ, ね 등)와 です·ます 같은 문장 끝 어미는 추출하지 마세요.
+   - 같은 단어가 여러 번 나오면 한 번만 넣으세요.
 
 [필드 작성 규칙]
 1. english (일본어 단어 표기):
@@ -211,6 +222,10 @@ ${OUTPUT_RULES}`
 4. 한국어 뜻 자동 생성:
    - 이미지에 영어만 있고 한국어 뜻이 없어도 korean 필드를 절대 비우지 말고, 가장 자연스럽고 대표적인 한국어 뜻을 직접 작성하세요.
    - 한국어 뜻은 기본형 기준으로 작성하세요 (예: go → "가다").
+5. 빠짐없이 추출 (단, 관사 제외):
+   - 문장 속 단어는 쉬운 기본 단어(예: go, she, with, have)도 학습 대상이므로 빠짐없이 모두 추출하세요.
+   - 단, 관사 the, a, an은 추출하지 마세요.
+   - 같은 단어가 여러 번 나오면 한 번만 넣으세요.
 
 [필드 작성 규칙]
 1. english: 순수 영단어 (번호나 특수문자 제외)
