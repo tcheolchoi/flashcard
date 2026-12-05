@@ -28,6 +28,9 @@ const EXCLUDED_WORDS = new Set([
   "は", "が", "を", "に", "で", "と", "へ", "も", "の", "から", "まで", "よ", "ね", "です", "ます",
 ]);
 
+// AI가 품사 칸에 다른 내용을 쓰지 못하도록 고를 수 있는 값을 고정합니다.
+const POS_ENUM = ["명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어", "조동사"];
+
 const ALLOWED_POS = ["명사", "동사", "형용사", "부사", "전치사", "접속사", "대명사", "감탄사", "숙어", "조동사", "관사", "조사"];
 
 function cleanText(value: any, maxLen: number): string {
@@ -202,9 +205,6 @@ async function startServer() {
    - 순수 히라가나: 히라가나만 표기
 2. korean: 정확하고 자연스러운 한국어 번역 뜻 (예: "약속", "즐겁다")
 3. pos: 품사 (명사, 동사, 형용사, 부사 등)
-4. phonetic: 로마지 발음 표기 (예: [yakusoku], [tanoshii])
-5. exampleEn: 해당 단어가 사용된 자연스러운 일본어 예문
-6. exampleKo: 일본어 예문의 한국어 번역
 ${OUTPUT_RULES}`
         : `
 당신은 최고의 영어-한국어 단어장 추출 전문가입니다. 제공된 이미지를 면밀히 분석하여 플래시카드로 학습할 수 있는 영어 단어와 한국어 뜻 목록을 추출하세요.
@@ -231,9 +231,6 @@ ${OUTPUT_RULES}`
 1. english: 순수 영단어 (번호나 특수문자 제외)
 2. korean: 정확하고 자연스러운 한국어 번역 뜻
 3. pos: 품사 (명사, 동사, 형용사, 부사 등)
-4. phonetic: 발음 기호 (예: /əˈpruːv/, /rɪˈzɪl.jənt/)
-5. exampleEn: 해당 영단어가 사용된 자연스러운 영어 예문
-6. exampleKo: 영어 예문의 한국어 번역
 ${OUTPUT_RULES}`;
 
       let responseText = "";
@@ -270,15 +267,14 @@ ${OUTPUT_RULES}`;
                   : "추출된 영어 단어 목록 (최대 30개)",
                 items: {
                   type: Type.OBJECT,
+                  // 사진 인식 단계에서는 단어·뜻·품사만 받습니다.
+                  // (발음·예문은 '플래시카드 만들기' 때 AI 보완이 채웁니다.)
                   properties: {
-                    english: { type: Type.STRING },
-                    korean: { type: Type.STRING },
-                    pos: { type: Type.STRING },
-                    phonetic: { type: Type.STRING },
-                    exampleEn: { type: Type.STRING },
-                    exampleKo: { type: Type.STRING },
+                    english: { type: Type.STRING, description: "기본형 단어 하나 (설명 금지)" },
+                    korean: { type: Type.STRING, description: "짧은 한국어 뜻 (설명 금지)" },
+                    pos: { type: Type.STRING, enum: POS_ENUM },
                   },
-                  required: ["english", "korean"],
+                  required: ["english", "korean", "pos"],
                 },
               },
             },
@@ -318,6 +314,7 @@ ${OUTPUT_RULES}`;
       }
 
       const wordsData = JSON.parse(responseText);
+      console.log(`OCR raw words: ${Array.isArray(wordsData) ? wordsData.length : "not-array"}`);
 
       return res.json({
         success: true,
@@ -431,7 +428,7 @@ ${JSON.stringify(
                     id: { type: Type.STRING },
                     english: { type: Type.STRING },
                     korean: { type: Type.STRING },
-                    pos: { type: Type.STRING },
+                    pos: { type: Type.STRING, enum: POS_ENUM },
                     phonetic: { type: Type.STRING },
                     exampleEn: { type: Type.STRING },
                     exampleKo: { type: Type.STRING },
