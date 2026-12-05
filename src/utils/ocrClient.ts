@@ -105,7 +105,7 @@ export async function analyzeImage(dataUrl: string, languageMode: LanguageMode):
     words.push({
       id: `gemini-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${index}`,
       english,
-      korean: w.korean ? String(w.korean).trim() : '뜻',
+      korean: w.korean ? String(w.korean).trim() : '',
       pos: w.pos || '명사',
       phonetic: w.phonetic || '',
       exampleEn: w.exampleEn || '',

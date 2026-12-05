@@ -87,8 +87,9 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
     if (selectedWords.length === 0) return;
 
     // Check if any word needs AI enrichment (missing pos, phonetic, or examples)
+    const isMissingMeaning = (k?: string) => !k || !k.trim() || k.trim() === '뜻';
     const needsEnrichment = selectedWords.some(
-      (w) => !w.pos || !w.phonetic || !w.exampleEn || !w.exampleKo
+      (w) => isMissingMeaning(w.korean) || !w.pos || !w.phonetic || !w.exampleEn || !w.exampleKo
     );
 
     if (!needsEnrichment) {
@@ -102,7 +103,10 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
       const res = await fetch('/api/enrich-words', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ words: selectedWords, languageMode }),
+        body: JSON.stringify({
+          words: selectedWords.map((w) => ({ ...w, korean: isMissingMeaning(w.korean) ? '' : w.korean })),
+          languageMode,
+        }),
       });
 
       if (res.ok) {
@@ -123,7 +127,7 @@ export const WordReviewStep: React.FC<WordReviewStepProps> = ({
               return {
                 ...w,
                 english: ew.english || w.english,
-                korean: w.korean || ew.korean || '',
+                korean: isMissingMeaning(w.korean) ? ew.korean || w.korean : w.korean,
                 pos: ew.pos || w.pos || '명사',
                 phonetic: ew.phonetic || w.phonetic || (languageMode === 'ja' ? formatJapanesePhonetic(w.phonetic, w.english) : `/${w.english.toLowerCase()}/`),
                 exampleEn: ew.exampleEn || w.exampleEn || `Learning "${w.english}" is very useful.`,
